@@ -15,9 +15,15 @@ import javax.inject.Singleton
 
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.google.gson.Gson
@@ -75,6 +81,24 @@ class MovieRepositoryImpl @Inject constructor(
     }
     private val gson = Gson()
     private val _watchHistory = MutableStateFlow<List<Movie>>(loadWatchHistory())
+
+    private val watchHistorySyncScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var watchHistorySyncJob: Job? = null
+
+    private fun syncWatchHistoryDebounced() {
+        watchHistorySyncJob?.cancel()
+        watchHistorySyncJob = watchHistorySyncScope.launch {
+            delay(30_000L)
+            firebaseSyncManager.syncWatchHistory(_watchHistory.value)
+        }
+    }
+
+    private fun flushWatchHistorySync() {
+        watchHistorySyncJob?.cancel()
+        watchHistorySyncJob = watchHistorySyncScope.launch {
+            firebaseSyncManager.syncWatchHistory(_watchHistory.value)
+        }
+    }
 
     private fun loadWatchHistory(): List<Movie> {
         val json = prefs.getString("history", null) ?: return emptyList()
@@ -603,7 +627,7 @@ class MovieRepositoryImpl @Inject constructor(
         
         // Save to SharedPreferences asynchronously so it doesn't block
         prefs.edit().putString("history", gson.toJson(currentHistory)).apply()
-        firebaseSyncManager.syncWatchHistory(currentHistory)
+        flushWatchHistorySync()
     }
 
     override fun getWatchHistoryFlow(): Flow<List<Movie>> {
@@ -643,8 +667,8 @@ class MovieRepositoryImpl @Inject constructor(
         
         _watchHistory.value = currentHistory
         prefs.edit().putString("history", gson.toJson(currentHistory)).apply()
-        firebaseSyncManager.syncWatchHistory(currentHistory)
-        
+        syncWatchHistoryDebounced()
+
         // Globally track watched streams
         if (isWatched) {
             val watchedSet = prefs.getStringSet("watched_streams", mutableSetOf())?.toMutableSet() ?: mutableSetOf()

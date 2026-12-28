@@ -31,8 +31,11 @@ object ServerUrlMapper {
             try {
                 // Example: http://172.16.50.14/DHAKA-FLIX-14/Animation Movies/(2024)/10 Lives (2024) 720p WEBRip/file.mkv
                 val prefixRegex = Regex("http://172\\.16\\.50\\.\\d+/DHAKA-FLIX-\\d+/(.*?)/(.*)")
-                val match = prefixRegex.find(java.net.URLDecoder.decode(originalUrl, "UTF-8"))
-                
+                // Decode the full URL so the regex matches against the literal
+                // (human-readable) folder/file names.
+                val decodedUrl = java.net.URLDecoder.decode(originalUrl, "UTF-8")
+                val match = prefixRegex.find(decodedUrl)
+
                 if (match != null) {
                     val categoryFolder = match.groupValues[1]
                     var restOfPath = match.groupValues[2]
@@ -44,8 +47,17 @@ object ServerUrlMapper {
 
                     val mappedCategory = DHAKAFLIX_TO_NAGORDOLA_MAP[categoryFolder] ?: "movies"
 
-                    val cdnPath = "p/$mappedCategory/$restOfPath"
-                    return activeServer.baseUrl + cdnPath.replace(" ", "%20")
+                    // URLDecoder.decode() above unescaped every special character
+                    // (spaces, parentheses, ampersands, ...). Re-encode each path
+                    // segment so the resulting CDN URL is valid, mirroring the
+                    // per-segment encoding AListScraper uses for the same host.
+                    val encodedRest = restOfPath
+                        .split('/')
+                        .map { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                        .joinToString("/")
+
+                    val cdnPath = "p/$mappedCategory/$encodedRest"
+                    return activeServer.baseUrl + cdnPath
                 }
             } catch (e: Exception) {
                 // Fallback to original if parsing fails

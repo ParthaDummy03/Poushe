@@ -77,7 +77,11 @@ class AListScraper(
                 val isDir = item.optBoolean("is_dir", false)
                 val encodedName = URLEncoder.encode(name, StandardCharsets.UTF_8.name()).replace("+", "%20")
                 val pathPrefix = encodedPath.takeIf { it.isNotEmpty() }?.let { "$it/" } ?: ""
-                val itemUrl = "${baseUrl.trimEnd('/')}/$pathPrefix$encodedName"
+                val itemUrl = if (isDir) {
+                    "${baseUrl.trimEnd('/')}/$pathPrefix$encodedName/"
+                } else {
+                    "${baseUrl.trimEnd('/')}/$pathPrefix$encodedName"
+                }
                 entries.add(PotFlixScraper.parseMovieName(name, itemUrl, isDir))
             }
 

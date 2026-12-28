@@ -56,7 +56,7 @@ def search_tmdb(title, year, category="Movie"):
                     elif category == "Tollywood" and orig_lang == "bn":
                         best = res
                         break
-                    elif category in ["Hollywood", "Animation", "Foreign"] and (orig_lang == "en" or orig_lang != "hi"):
+                    elif category in ["Hollywood", "Animation", "Foreign"] and orig_lang == "en":
                         best = res
                         break
                 
@@ -123,8 +123,8 @@ def enrich_file(filepath, output_filepath, category="Movie", region="Unknown", i
     completed = 0
     lock = threading.Lock()
     
-    # 20 workers to stay within 40-50 req/sec rate limit of TMDB
-    with ThreadPoolExecutor(max_workers=20) as executor:
+    # 12 workers to stay cleanly within 40-50 req/sec rate limit of TMDB
+    with ThreadPoolExecutor(max_workers=12) as executor:
         futures = {executor.submit(process_movie, m, category, region, is_top_250): m for m in movies}
         
         for future in as_completed(futures):

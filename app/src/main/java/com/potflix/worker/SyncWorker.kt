@@ -36,7 +36,7 @@ private data class TvScanNode(
 
 private data class TvScanCheckpoint(
     val rootUrl: String,
-    val pending: MutableList<TvScanNode>,
+    val pending: java.util.ArrayDeque<TvScanNode>,
     val visited: MutableSet<String>
 )
 
@@ -411,6 +411,18 @@ class SyncWorker @AssistedInject constructor(
         }
     }
 
+    /**
+     * Derive a region from a category name. Returns null when the category does not
+     * imply a single region (TV/series, anime, mixed).
+     */
+    private fun regionForCategory(category: String): String? = when (category.lowercase()) {
+        "hindi movies" -> "Hindi"
+        "bangla movies" -> "Bangla"
+        "south indian movies" -> "South Indian"
+        "english movies" -> "English"
+        else -> null
+    }
+
     private fun isStructuralMovieFolder(folderName: String): Boolean {
         val name = folderName.trim().lowercase()
         return name.matches(Regex("[a-z]")) ||
@@ -445,7 +457,7 @@ class SyncWorker @AssistedInject constructor(
         }.getOrNull()?.takeIf { it.rootUrl == url }
             ?: TvScanCheckpoint(
                 rootUrl = url,
-                pending = mutableListOf(TvScanNode(url, folderName, depth)),
+                pending = java.util.ArrayDeque(listOf(TvScanNode(url, folderName, depth))),
                 visited = mutableSetOf()
             )
 
@@ -467,20 +479,28 @@ class SyncWorker @AssistedInject constructor(
         val maxDepth = 12
         val maxDirectoriesThisRun = maxDirectoriesPerSource
         var processedThisRun = 0
+        // Persist the checkpoint at most once every N processed directories; terminal
+        // paths (pause / skip / budget / complete) still save immediately so progress
+        // is never lost on crash.
+        var directoriesSinceCheckpoint = 0
 
         while (checkpoint.pending.isNotEmpty() && processedThisRun < maxDirectoriesThisRun) {
-            val node = checkpoint.pending.first()
+            val node = checkpoint.pending.peekFirst() ?: break
             val normalizedKey = "$category|${DirectoryUrlNormalizer.key(node.url)}"
             if (node.depth > maxDepth) {
                 Log.w("SyncWorker", "TV_LIMIT_HIT reason=DEPTH_LIMIT depth=${node.depth} path=${node.url}")
                 checkpoint.visited.add(normalizedKey)
-                checkpoint.pending.removeAt(0)
+                checkpoint.pending.pollFirst()
                 saveCheckpoint()
                 continue
             }
             if (normalizedKey in checkpoint.visited) {
-                checkpoint.pending.removeAt(0)
-                saveCheckpoint()
+                checkpoint.pending.pollFirst()
+                directoriesSinceCheckpoint++
+                if (directoriesSinceCheckpoint >= 10) {
+                    directoriesSinceCheckpoint = 0
+                    saveCheckpoint()
+                }
                 continue
             }
 
@@ -498,7 +518,7 @@ class SyncWorker @AssistedInject constructor(
                 }
                 Log.w("SyncWorker", "TV_DIR_SKIPPED reason=EMPTY_AFTER_RETRIES source=$sourceKey path=${node.url}")
                 checkpoint.visited.add(normalizedKey)
-                checkpoint.pending.removeAt(0)
+                checkpoint.pending.pollFirst()
                 saveCheckpoint()
                 processedThisRun++
                 continue
@@ -545,14 +565,16 @@ class SyncWorker @AssistedInject constructor(
                     "TV_SERIES_DISCOVERED source=$sourceKey title=${node.folderName} seasonsDirect=$hasSeasonFolders qualityWrapped=$hasSeasonInsideQualityFolder directVideos=$hasDirectEpisodes url=${node.url}"
                 )
             } else if (node.depth < maxDepth) {
-                val queued = checkpoint.pending
-                    .drop(1)
-                    .map { "$category|${DirectoryUrlNormalizer.key(it.url)}" }
-                    .toHashSet()
+                // Keys of nodes already queued behind the current node; avoids O(n) drop() copies.
+                val queued = HashSet(
+                    checkpoint.pending.iterator().asSequence()
+                        .drop(1)
+                        .map { "$category|${DirectoryUrlNormalizer.key(it.url)}" }
+                )
                 for (child in directories) {
                     val childKey = "$category|${DirectoryUrlNormalizer.key(child.url)}"
                     if (childKey !in checkpoint.visited && childKey !in queued) {
-                        checkpoint.pending.add(TvScanNode(child.url, child.name, node.depth + 1))
+                        checkpoint.pending.addLast(TvScanNode(child.url, child.name, node.depth + 1))
                         queued.add(childKey)
                     }
                 }
@@ -567,9 +589,13 @@ class SyncWorker @AssistedInject constructor(
             }
 
             checkpoint.visited.add(normalizedKey)
-            checkpoint.pending.removeAt(0)
-            saveCheckpoint()
+            checkpoint.pending.pollFirst()
             processedThisRun++
+            directoriesSinceCheckpoint++
+            if (directoriesSinceCheckpoint >= 10) {
+                directoriesSinceCheckpoint = 0
+                saveCheckpoint()
+            }
             sourceDirectoryCounts.computeIfAbsent(sourceKey) {
                 java.util.concurrent.atomic.AtomicInteger()
             }.incrementAndGet()
@@ -594,12 +620,13 @@ class SyncWorker @AssistedInject constructor(
         val serverFolder = if (server.type == com.potflix.data.local.preferences.ServerType.ALIST) "nagordola" else "dhakaflix"
         val fileName = "${categoryName.replace(" ", "_").replace("-", "_").lowercase()}.json"
         return try {
-            val inputStream = applicationContext.assets.open("database/$serverFolder/$fileName")
-            val reader = java.io.InputStreamReader(inputStream, Charsets.UTF_8)
-            val type = object : TypeToken<List<PreCrawledMovie>>() {}.type
-            val result: List<PreCrawledMovie> = Gson().fromJson(reader, type)
-            reader.close()
-            result
+            applicationContext.assets.open("database/$serverFolder/$fileName")
+                .use { stream ->
+                    java.io.InputStreamReader(stream, Charsets.UTF_8).use { reader ->
+                        val type = object : TypeToken<List<PreCrawledMovie>>() {}.type
+                        Gson().fromJson<List<PreCrawledMovie>>(reader, type)
+                    }
+                }
         } catch (e: Exception) {
             Log.e("SyncWorker", "Failed to load pre-crawled data for $fileName", e)
             null
@@ -622,7 +649,7 @@ class SyncWorker @AssistedInject constructor(
                         year = item.year ?: "",
                         posterUrl = item.posterUrl,
                         category = item.category,
-                        region = null,
+                        region = regionForCategory(item.category),
                         tmdbId = item.tmdbId,
                         overview = item.overview,
                         rating = item.rating?.takeIf { it > 0.0 },
@@ -851,7 +878,7 @@ class SyncWorker @AssistedInject constructor(
                         year = item.year ?: "",
                         posterUrl = item.posterUrl,
                         category = item.category,
-                        region = "English",
+                        region = regionForCategory(item.category),
                         tmdbId = item.tmdbId,
                         overview = item.overview,
                         rating = item.rating?.takeIf { it > 0.0 }
@@ -878,6 +905,8 @@ class SyncWorker @AssistedInject constructor(
         
         // Use the same deep, season-aware traversal as automatic TV catalog sync.
         visitedTvDirectories.clear()
+        tvDirectoryCache.clear()
+        tvDirectoryLocks.clear()
         crawlTvSource(baseUrl, categoryName, 0, scraper, sourceKey = categoryName)
     }
 
@@ -894,7 +923,7 @@ class SyncWorker @AssistedInject constructor(
                         year = seriesYear,
                         posterUrl = null,
                         category = categoryName,
-                        region = "English",
+                        region = regionForCategory(categoryName),
                         tmdbId = null,
                         overview = null,
                         rating = null
@@ -906,7 +935,7 @@ class SyncWorker @AssistedInject constructor(
                         listOf(
                             com.potflix.data.local.entity.VideoEntity(
                                 movieId = movieId,
-                                quality = "Tv & Web Series",
+                                quality = "720p",
                                 url = folderUrl,
                                 fileName = title
                             )

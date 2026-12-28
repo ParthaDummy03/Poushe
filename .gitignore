@@ -33,3 +33,10 @@ __pycache__/
 *.py[cod]
 ftp_crawler/movies.db
 firebase_cache.json
+output.html
+test.py
+test_html.txt
+test_output.png
+sync_to_firebase.py
+builds/
+app/google-services.json

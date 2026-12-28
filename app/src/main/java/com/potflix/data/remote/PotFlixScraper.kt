@@ -80,8 +80,10 @@ object PotFlixScraper : DirectoryScraper {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Propagate the failure so callers (SyncWorker) can retry instead of
+            // silently treating a failed scrape as an empty directory.
             android.util.Log.w("PotFlixScraper", "Directory request failed: $url", e)
-            emptyList()
+            throw java.io.IOException("Failed to scrape directory: $url", e)
         }
     }
 

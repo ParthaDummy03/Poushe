@@ -3,7 +3,8 @@ import re
 import json
 import os
 import sys
-from urllib.parse import urljoin, unquote
+import time
+from urllib.parse import urljoin, unquote, urlparse
 
 if len(sys.argv) > 1:
     TARGET = sys.argv[1]
@@ -18,43 +19,54 @@ else:
 visited = set()
 total_folders_scanned = 0
 
-def get_links(url):
-    try:
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=10) as response:
-            html = response.read().decode('utf-8')
-            hrefs = re.findall(r'href="([^"]+)"', html)
-            links = []
-            for h in hrefs:
-                if h.startswith('?') or h.startswith('#') or h == '/' or h == '../' or h == '..' or "larsjung" in h or "browsehappy" in h or "_h5ai" in h or "googleapis" in h:
-                    continue
-                full_url = urljoin(url, h)
-                links.append((unquote(h).strip(), full_url, h.endswith('/')))
-            
-            seen = set()
-            unique_links = []
-            for name, f_url, is_dir in links:
-                if f_url not in seen:
-                    seen.add(f_url)
-                    unique_links.append((name, f_url, is_dir))
-            return unique_links
-    except Exception as e:
-        print(f"Error fetching {url}: {e}")
-        return []
+def get_links(url, retries=3):
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                html = response.read().decode('utf-8')
+                hrefs = re.findall(r'href="([^"]+)"', html)
+                links = []
+                for h in hrefs:
+                    if h.startswith('?') or h.startswith('#') or h == '/' or h == '../' or h == '..' or "larsjung" in h or "browsehappy" in h or "_h5ai" in h or "googleapis" in h:
+                        continue
+                    full_url = urljoin(url, h)
+                    links.append((unquote(h).strip(), full_url, h.endswith('/')))
+
+                seen = set()
+                unique_links = []
+                for name, f_url, is_dir in links:
+                    if f_url not in seen:
+                        seen.add(f_url)
+                        unique_links.append((name, f_url, is_dir))
+                return unique_links
+        except Exception as e:
+            if attempt < retries - 1:
+                time.sleep(1)
+            else:
+                print(f"Error fetching {url} after {retries} attempts: {e}")
+                return []
 
 def get_basename(path):
     parts = [p for p in path.split('/') if p]
     return parts[-1] if parts else path
 
-def crawl_tree(url, folder_name="Root"):
+def get_extension(url):
+    parsed = urlparse(url)
+    path = parsed.path
+    if '.' in path:
+        return path.split('.')[-1].lower()
+    return ""
+
+def crawl_tree(url, folder_name="Root", max_depth=10, current_depth=0):
     global total_folders_scanned
-    if url in visited:
+    if url in visited or current_depth > max_depth:
         return None
     visited.add(url)
     total_folders_scanned += 1
-    
+
     links = get_links(url)
-    
+
     node = {
         "folder_name": get_basename(folder_name),
         "url": url,
@@ -66,35 +78,35 @@ def crawl_tree(url, folder_name="Root"):
             "others": []
         }
     }
-    
+
     subfolders_to_crawl = []
-    
+
     for name, full_url, is_dir in links:
         if is_dir:
             subfolders_to_crawl.append((name, full_url))
         else:
             file_obj = {"file_name": get_basename(name), "url": full_url}
-            ext = name.split('.')[-1].lower() if '.' in name else ""
+            ext = get_extension(full_url)
             if ext in ["mp4", "mkv", "avi", "webm", "ts", "m4v"]:
                 node["media"]["videos"].append(file_obj)
             elif ext in ["jpg", "jpeg", "png", "webp", "gif"]:
                 node["media"]["images"].append(file_obj)
             else:
                 node["media"]["others"].append(file_obj)
-    
+
     total_files = len(node["media"]["videos"]) + len(node["media"]["images"]) + len(node["media"]["others"])
-    
+
     try:
         print(f"Scanned: {node['folder_name']} (Found {total_files} files, {len(subfolders_to_crawl)} subfolders)")
     except UnicodeEncodeError:
         print(f"Scanned: [Unicode Folder Name] (Found {total_files} files, {len(subfolders_to_crawl)} subfolders)")
-            
+
     # Recursively crawl subfolders and append them to this node's tree
     for sub_name, sub_url in subfolders_to_crawl:
-        child_node = crawl_tree(sub_url, sub_name)
+        child_node = crawl_tree(sub_url, sub_name, max_depth=max_depth, current_depth=current_depth + 1)
         if child_node is not None:
             node["subfolders"].append(child_node)
-            
+
     return node
 
 print(f"Starting TREE crawler for {TARGET} ...")

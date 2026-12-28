@@ -13,12 +13,29 @@ import com.potflix.util.DirectoryUrlNormalizer
 @Dao
 interface MovieDao {
     
+    // Random-window pick: start at a random id offset and scan forward,
+    // avoiding a full-table ORDER BY RANDOM() sort. May return fewer rows
+    // when the window misses most matching rows.
     @Transaction
-    @Query("SELECT * FROM movies WHERE category = :category GROUP BY title, year ORDER BY RANDOM() LIMIT :limit")
+    @Query("""
+        SELECT * FROM movies
+        WHERE category = :category
+          AND id >= (SELECT MAX(id) FROM movies) * (abs(random()) % 1000000) / 1000000
+        GROUP BY title, year
+        ORDER BY id
+        LIMIT :limit
+    """)
     suspend fun getRandomMoviesByCategory(category: String, limit: Int): List<MovieWithDetails>
 
     @Transaction
-    @Query("SELECT * FROM movies WHERE is_imdb_top_250 = 1 GROUP BY title, year ORDER BY RANDOM() LIMIT :limit")
+    @Query("""
+        SELECT * FROM movies
+        WHERE is_imdb_top_250 = 1
+          AND id >= (SELECT MAX(id) FROM movies) * (abs(random()) % 1000000) / 1000000
+        GROUP BY title, year
+        ORDER BY id
+        LIMIT :limit
+    """)
     suspend fun getImdbTop250Movies(limit: Int): List<MovieWithDetails>
 
     @Transaction
@@ -161,8 +178,8 @@ interface MovieDao {
         INNER JOIN movie_genres mg ON m.id = mg.movie_id
         INNER JOIN genres g ON mg.genre_id = g.id
         WHERE g.id = :genreId AND m.category NOT LIKE '%Series%' AND m.category NOT LIKE 'tvshows%'
+        AND m.id IN (SELECT id FROM movies ORDER BY RANDOM() LIMIT :limit * 5)
         GROUP BY m.title, m.year
-        ORDER BY RANDOM()
         LIMIT :limit
     """)
     suspend fun getMoviesByGenreId(genreId: Long, limit: Int): List<MovieWithDetails>
@@ -173,8 +190,8 @@ interface MovieDao {
         INNER JOIN movie_genres mg ON m.id = mg.movie_id
         INNER JOIN genres g ON mg.genre_id = g.id
         WHERE g.id = :genreId AND (m.category LIKE '%Series%' OR m.category LIKE 'tvshows%')
+        AND m.id IN (SELECT id FROM movies ORDER BY RANDOM() LIMIT :limit * 5)
         GROUP BY m.title, m.year
-        ORDER BY RANDOM()
         LIMIT :limit
     """)
     suspend fun getTvSeriesByGenreId(genreId: Long, limit: Int): List<MovieWithDetails>

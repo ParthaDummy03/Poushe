@@ -96,6 +96,30 @@ class FirebaseSyncManager @Inject constructor() {
         }
     }
 
+    /**
+     * Remove Firestore documents that were written by a previous full sync but are no
+     * longer in [currentIds]. The set of synced ids is tracked in a `meta` document so
+     * that we only delete what we know we wrote, without a costly collection scan.
+     */
+    fun deleteStaleItems(collectionName: String, currentIds: Set<String>) {
+        val uid = getUserId() ?: return
+        val itemsRef = firestore.collection("users").document(uid)
+            .collection("data").document(collectionName).collection("items")
+        val metaRef = firestore.collection("users").document(uid)
+            .collection("data").document(collectionName).document("meta")
+
+        metaRef.get().addOnSuccessListener { snap ->
+            val previous = (snap.data?.get("ids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            val toDelete = previous.toSet() - currentIds
+            val batch = firestore.batch()
+            toDelete.forEach { batch.delete(itemsRef.document(it)) }
+            batch.set(metaRef, mapOf("ids" to currentIds.toList()), SetOptions.merge())
+            batch.commit().addOnFailureListener { e ->
+                Log.e("FirebaseSyncManager", "Failed to prune $collectionName", e)
+            }
+        }
+    }
+
     fun syncWatchHistory(history: List<Movie>) {
         val items = history.map { movie ->
             stableDocumentId(movie.url) to mapOf(
@@ -109,6 +133,7 @@ class FirebaseSyncManager @Inject constructor() {
             )
         }
         writeItems("history", items)
+        deleteStaleItems("history", items.map { it.first }.toSet())
     }
 
     fun syncWatchlist(watchlist: List<LocalMovieEntity>) {
@@ -121,5 +146,6 @@ class FirebaseSyncManager @Inject constructor() {
             )
         }
         writeItems("watchlist", items)
+        deleteStaleItems("watchlist", items.map { it.first }.toSet())
     }
 }

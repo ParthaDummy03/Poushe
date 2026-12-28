@@ -56,6 +56,14 @@ class HomeViewModel @Inject constructor(
 
     val watchHistory = repository.getWatchHistoryFlow()
 
+    private var oneTimeSyncLiveData: androidx.lifecycle.LiveData<List<androidx.work.WorkInfo>>? = null
+    private var oneTimeSyncObserver: androidx.lifecycle.Observer<List<androidx.work.WorkInfo>>? = null
+    private var periodicSyncLiveData: androidx.lifecycle.LiveData<List<androidx.work.WorkInfo>>? = null
+    private var periodicSyncObserver: androidx.lifecycle.Observer<List<androidx.work.WorkInfo>>? = null
+    private var heroWatchlistJob: kotlinx.coroutines.Job? = null
+    private var lastHeroUrl: String? = null
+    private val tmdbDetailSemaphore = Semaphore(3)
+
     fun clearToastMessage() {
         _toastMessage.value = null
     }
@@ -79,32 +87,46 @@ class HomeViewModel @Inject constructor(
 
     private fun observeCatalogSync() {
         var wasOneTimeSyncing = false
-        androidx.work.WorkManager.getInstance(application)
-            .getWorkInfosByTagLiveData("PousheCatalogSync")
-            .observeForever { workInfos ->
-                val isActive = workInfos?.any {
-                    it.state == androidx.work.WorkInfo.State.RUNNING ||
-                        it.state == androidx.work.WorkInfo.State.ENQUEUED
-                } == true
+        val oneTimeObserver = androidx.lifecycle.Observer<List<androidx.work.WorkInfo>> { workInfos ->
+            val isActive = workInfos?.any {
+                it.state == androidx.work.WorkInfo.State.RUNNING ||
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED
+            } == true
 
-                oneTimeSyncActive = isActive
-                updateSyncLoading()
-                if (wasOneTimeSyncing && !isActive) loadHomeData()
-                wasOneTimeSyncing = isActive
-            }
+            oneTimeSyncActive = isActive
+            updateSyncLoading()
+            if (wasOneTimeSyncing && !isActive) loadHomeData()
+            wasOneTimeSyncing = isActive
+        }
+        oneTimeSyncLiveData = androidx.work.WorkManager.getInstance(application)
+            .getWorkInfosByTagLiveData("PousheCatalogSync")
+        oneTimeSyncLiveData?.observeForever(oneTimeObserver)
+        oneTimeSyncObserver = oneTimeObserver
 
         var wasPeriodicSyncing = false
-        androidx.work.WorkManager.getInstance(application)
+        val periodicObserver = androidx.lifecycle.Observer<List<androidx.work.WorkInfo>> { workInfos ->
+            val isRunning = workInfos?.any {
+                it.state == androidx.work.WorkInfo.State.RUNNING
+            } == true
+            periodicSyncActive = isRunning
+            updateSyncLoading()
+            if (wasPeriodicSyncing && !isRunning) loadHomeData()
+            wasPeriodicSyncing = isRunning
+        }
+        periodicSyncLiveData = androidx.work.WorkManager.getInstance(application)
             .getWorkInfosByTagLiveData("PoushePeriodicCatalogSync")
-            .observeForever { workInfos ->
-                val isRunning = workInfos?.any {
-                    it.state == androidx.work.WorkInfo.State.RUNNING
-                } == true
-                periodicSyncActive = isRunning
-                updateSyncLoading()
-                if (wasPeriodicSyncing && !isRunning) loadHomeData()
-                wasPeriodicSyncing = isRunning
-            }
+        periodicSyncLiveData?.observeForever(periodicObserver)
+        periodicSyncObserver = periodicObserver
+    }
+
+    override fun onCleared() {
+        oneTimeSyncLiveData?.removeObserver(oneTimeSyncObserver!!)
+        oneTimeSyncLiveData = null
+        oneTimeSyncObserver = null
+        periodicSyncLiveData?.removeObserver(periodicSyncObserver!!)
+        periodicSyncLiveData = null
+        periodicSyncObserver = null
+        super.onCleared()
     }
 
     private fun loadHomeData() {
@@ -118,24 +140,29 @@ class HomeViewModel @Inject constructor(
                     _trendingMovies.value = top10
                     
                     val hero = top10.firstOrNull()
-                    if (hero != null) {
-                        launch {
+                    if (hero != null && hero.url != lastHeroUrl) {
+                        lastHeroUrl = hero.url
+                        heroWatchlistJob?.cancel()
+                        heroWatchlistJob = launch {
                             watchlistRepository.isInWatchlist(hero.url).collectLatest { inWatchlist ->
                                 _isHeroInWatchlist.value = inWatchlist
                             }
                         }
                     }
-                    
-                    // Lazy fetch TMDB details for the banner items
+
+                    // Lazy fetch TMDB details for the banner items, bounded so a
+                    // large list can't open unbounded network coroutines at once.
                     top10.forEach { movie ->
                         launch {
-                            repository.getMovieDetails(movie).onSuccess { detailedMovie ->
-                                if (detailedMovie.poster != null || detailedMovie.backdrop != null || detailedMovie.titleLogo != null) {
-                                    val currentList = _trendingMovies.value.toMutableList()
-                                    val index = currentList.indexOfFirst { it.url == movie.url }
-                                    if (index != -1) {
-                                        currentList[index] = detailedMovie
-                                        _trendingMovies.value = currentList
+                            tmdbDetailSemaphore.withPermit {
+                                repository.getMovieDetails(movie).onSuccess { detailedMovie ->
+                                    if (detailedMovie.poster != null || detailedMovie.backdrop != null || detailedMovie.titleLogo != null) {
+                                        val currentList = _trendingMovies.value.toMutableList()
+                                        val index = currentList.indexOfFirst { it.url == movie.url }
+                                        if (index != -1) {
+                                            currentList[index] = detailedMovie
+                                            _trendingMovies.value = currentList
+                                        }
                                     }
                                 }
                             }
@@ -179,16 +206,18 @@ class HomeViewModel @Inject constructor(
                 dynamicCategories.forEach { category ->
                     dynamicCategoryMovies[category.id].orEmpty().take(15).forEach { movie ->
                         launch {
-                            repository.getMovieDetails(movie).onSuccess { detailedMovie ->
-                                if (detailedMovie.poster != null || detailedMovie.backdrop != null || detailedMovie.titleLogo != null) {
-                                    val currentMap = _categoryMovies.value.toMutableMap()
-                                    val currentList = currentMap[category.id]?.toMutableList()
-                                        ?: return@launch
-                                    val index = currentList.indexOfFirst { it.url == movie.url }
-                                    if (index >= 0) {
-                                        currentList[index] = detailedMovie
-                                        currentMap[category.id] = currentList
-                                        _categoryMovies.value = currentMap
+                            tmdbDetailSemaphore.withPermit {
+                                repository.getMovieDetails(movie).onSuccess { detailedMovie ->
+                                    if (detailedMovie.poster != null || detailedMovie.backdrop != null || detailedMovie.titleLogo != null) {
+                                        val currentMap = _categoryMovies.value.toMutableMap()
+                                        val currentList = currentMap[category.id]?.toMutableList()
+                                            ?: return@onSuccess
+                                        val index = currentList.indexOfFirst { it.url == movie.url }
+                                        if (index >= 0) {
+                                            currentList[index] = detailedMovie
+                                            currentMap[category.id] = currentList
+                                            _categoryMovies.value = currentMap
+                                        }
                                     }
                                 }
                             }
