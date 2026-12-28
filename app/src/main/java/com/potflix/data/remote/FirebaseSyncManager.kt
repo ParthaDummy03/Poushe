@@ -98,15 +98,16 @@ class FirebaseSyncManager @Inject constructor() {
 
     /**
      * Remove Firestore documents that were written by a previous full sync but are no
-     * longer in [currentIds]. The set of synced ids is tracked in a `meta` document so
-     * that we only delete what we know we wrote, without a costly collection scan.
+     * longer in [currentIds]. The set of synced ids is tracked in an `ids` field on the
+     * data document so that we only delete what we know we wrote, without a costly
+     * collection scan.
      */
     fun deleteStaleItems(collectionName: String, currentIds: Set<String>) {
         val uid = getUserId() ?: return
         val itemsRef = firestore.collection("users").document(uid)
             .collection("data").document(collectionName).collection("items")
         val metaRef = firestore.collection("users").document(uid)
-            .collection("data").document(collectionName).document("meta")
+            .collection("data").document(collectionName)
 
         metaRef.get().addOnSuccessListener { snap ->
             val previous = (snap.data?.get("ids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()

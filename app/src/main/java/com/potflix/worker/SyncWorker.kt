@@ -566,11 +566,10 @@ class SyncWorker @AssistedInject constructor(
                 )
             } else if (node.depth < maxDepth) {
                 // Keys of nodes already queued behind the current node; avoids O(n) drop() copies.
-                val queued = HashSet(
-                    checkpoint.pending.iterator().asSequence()
-                        .drop(1)
-                        .map { "$category|${DirectoryUrlNormalizer.key(it.url)}" }
-                )
+                val queued = checkpoint.pending.iterator().asSequence()
+                    .drop(1)
+                    .map { "$category|${DirectoryUrlNormalizer.key(it.url)}" }
+                    .toMutableSet()
                 for (child in directories) {
                     val childKey = "$category|${DirectoryUrlNormalizer.key(child.url)}"
                     if (childKey !in checkpoint.visited && childKey !in queued) {

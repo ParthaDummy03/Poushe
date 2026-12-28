@@ -26,8 +26,8 @@ class DownloadWorker(
         return withContext(Dispatchers.IO) {
             try {
                 val dir = applicationContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
-                    ?: return@withContext Result.failure("No storage directory available")
-                val file = File(dir, "${sanitize(title)}$extensionFromUrl(url)")
+                    ?: return@withContext Result.failure()
+                val file = File(dir, "${sanitize(title)}${extensionFromUrl(url)}")
 
                 val client = OkHttpClient.Builder()
                     .followRedirects(true)
